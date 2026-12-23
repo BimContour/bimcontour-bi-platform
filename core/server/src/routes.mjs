@@ -311,6 +311,7 @@ function rememberReportVersion(reportId, reason, options = {}) {
 // Routes
 // ---------------------------------------------------------------------------
 export async function registerRoutes(app) {
+  app.addHook('preHandler', async req => { if ([req.body?.source, req.query?.source].some(value => value != null && value !== productSource)) throw badRequest('bad_source', 'Source disabled in this build'); });
   // ---- health ------------------------------------------------------------
   app.get('/api/health', async () => ({ ok: true, uptimeSec: Math.round((Date.now() - startedAt) / 1000) }));
 

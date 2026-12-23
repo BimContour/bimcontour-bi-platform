@@ -1,3 +1,4 @@
+import {productSource} from '../server/src/product.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -100,7 +101,7 @@ test('HTTP API starts on neutral demo data without Tangl credentials', async (t)
   assert.equal(status.body.token.valid, false);
   assert.equal(status.body.token.companyId, null);
   assert.equal(status.body.sources.dwh.available, false);
-  assert.equal(status.body.activeSource, 'tangl');
+  assert.equal(status.body.activeSource, productSource);
   assert.equal(status.body.db.reports, 1);
 
   const reports = await getJson('/reports');
@@ -132,8 +133,8 @@ test('HTTP API starts on neutral demo data without Tangl credentials', async (t)
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ source: 'dwh' }),
   });
-  assert.equal(sourceSwitch.response.status, 409);
-  assert.equal(sourceSwitch.body.error.code, 'dwh_not_available');
+  assert.equal(sourceSwitch.response.status, 400);
+  assert.equal(sourceSwitch.body.error.code, 'bad_source');
 
   const createSheet = (preset) => getJson('/reports/1/sheets', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preset }),
