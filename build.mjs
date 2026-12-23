@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {createHash} from 'node:crypto'
-const read=p=>fs.readFileSync(p,'utf8')
+const read=p=>fs.readFileSync(p,'utf8').replace(/\r\n/g,'\n')
 const profile=JSON.parse(read('profile.json'))
 export function bindAdapter(adapter){
  if(adapter?.id!==profile.source || !['models','versions','columns','rows','geometry'].every(k=>typeof adapter[k]==='function')) throw Error('Incompatible data source')
