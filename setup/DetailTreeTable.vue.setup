@@ -1,0 +1,268 @@
+
+/**
+ * Таблица-дерево детальных листов (Монолит / Фасад / Двери).
+ * Строки и колонки приходят с API: узлы { id, label, values, children, select? }.
+ * Сворачивание/разворачивание, поиск по подписям, клик по строке → select(node, path),
+ * итоги из `totals` (или сумма корней), состояния загрузки/ошибки/пусто.
+ */
+import { computed, nextTick, ref, watch } from 'vue'
+
+import { countLeaves, countNodes, formatCell, nodeCellValue } from '@/components/semantic/detailUtils'
+import { fmtCount } from '@/utils/format'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Icon from '@/components/common/Icon.vue'
+
+const props = defineProps({
+  title: { type: String, default: '' },
+  badge: { type: String, default: '' },
+  rows: { type: Array, default: () => [] },
+  columns: { type: Array, default: () => [] },
+  totals: { type: Object, default: null },
+  loading: { type: Boolean, default: false },
+  error: { type: String, default: '' },
+  selectedRowId: { type: [String, Number], default: null },
+  emptyTitle: { type: String, default: 'Нет данных' },
+  emptyText: { type: String, default: '' },
+  searchPlaceholder: { type: String, default: 'Поиск по дереву' },
+  showTotals: { type: Boolean, default: true },
+})
+
+const emit = defineEmits(['select', 'retry', 'clear'])
+
+const scrollEl = ref(null)
+const search = ref('')
+const expanded = ref(new Set())
+
+/* ---------------------------------------------------------------- */
+/* раскрытие/сворачивание                                            */
+/* ---------------------------------------------------------------- */
+const DEFAULT_EXPAND_LIMIT = 1500
+
+function isParent(node) {
+  return Boolean(node?.children?.length)
+}
+
+function allParentIds(nodes) {
+  const ids = new Set()
+  const walk = (list) => {
+    for (const node of list || []) {
+      if (isParent(node)) ids.add(node.id)
+      if (node?.children?.length) walk(node.children)
+    }
+  }
+  walk(nodes)
+  return ids
+}
+
+/** По умолчанию раскрываем всё, если строк немного; иначе — только верхние уровни. */
+function defaultExpanded(rows) {
+  const result = new Set()
+  const total = countNodes(rows)
+  const walk = (nodes, depth) => {
+    for (const node of nodes || []) {
+      if (!isParent(node)) continue
+      if (total <= DEFAULT_EXPAND_LIMIT || depth <= 1) result.add(node.id)
+      walk(node.children, depth + 1)
+    }
+  }
+  walk(rows, 0)
+  return result
+}
+
+watch(
+  () => props.rows,
+  (rows) => {
+    const list = Array.isArray(rows) ? rows : []
+    const parents = allParentIds(list)
+    const kept = new Set([...expanded.value].filter((id) => parents.has(id)))
+    expanded.value = kept.size ? kept : defaultExpanded(list)
+    if (!list.length) search.value = ''
+  },
+  { immediate: true },
+)
+
+const needle = computed(() => search.value.trim().toLowerCase())
+const searching = computed(() => needle.value.length > 0)
+
+function isExpanded(node) {
+  return searching.value || expanded.value.has(node.id)
+}
+
+function toggle(node) {
+  const next = new Set(expanded.value)
+  if (next.has(node.id)) next.delete(node.id)
+  else next.add(node.id)
+  expanded.value = next
+}
+
+function expandAll() {
+  expanded.value = allParentIds(props.rows)
+}
+
+function collapseAll() {
+  search.value = ''
+  expanded.value = new Set()
+}
+
+function onSearchInput(event) {
+  search.value = event.target.value
+}
+
+function resetSearch() {
+  search.value = ''
+}
+
+/* ---------------------------------------------------------------- */
+/* поиск (по подписи и подписям предков)                             */
+/* ---------------------------------------------------------------- */
+function matches(node) {
+  if (!searching.value) return true
+  return String(node?.label ?? '').toLowerCase().includes(needle.value)
+}
+
+function filterNode(node, force) {
+  const selfMatch = matches(node)
+  const includeAll = force || selfMatch
+  const children = isParent(node)
+    ? node.children.map((child) => filterNode(child, includeAll)).filter(Boolean)
+    : node.children
+  if (includeAll) return { ...node, children }
+  return children && children.length ? { ...node, children } : null
+}
+
+const filteredRows = computed(() => {
+  const rows = props.rows || []
+  if (!searching.value) return rows
+  return rows.map((node) => filterNode(node, false)).filter(Boolean)
+})
+
+const visibleRows = computed(() => {
+  const result = []
+  const walk = (node, depth, ancestors) => {
+    const hasChildren = isParent(node)
+    const path = [...ancestors, node.label]
+    result.push({ node, depth, hasChildren, path })
+    if (hasChildren && (searching.value || expanded.value.has(node.id))) {
+      for (const child of node.children) walk(child, depth + 1, path)
+    }
+  }
+  for (const node of filteredRows.value) walk(node, 0, [])
+  return result
+})
+
+const leafCount = computed(() => countLeaves(props.rows))
+const badgeText = computed(() =>
+  props.badge || (leafCount.value ? fmtCount(leafCount.value, 'строка', 'строки', 'строк') : ''),
+)
+
+/* ---------------------------------------------------------------- */
+/* итоги                                                             */
+/* ---------------------------------------------------------------- */
+const hasTotals = computed(() => {
+  if (!props.showTotals || !props.totals || typeof props.totals !== 'object') return false
+  return (props.columns || []).some((col) => Object.prototype.hasOwnProperty.call(props.totals, col.key))
+})
+
+function totalCell(col) {
+  if (!props.totals || !Object.prototype.hasOwnProperty.call(props.totals, col.key)) return '—'
+  const value = props.totals[col.key]
+  if (value === null || value === undefined) return '—'
+  return formatCell(value, col)
+}
+
+/* ---------------------------------------------------------------- */
+/* ячейки и строки                                                   */
+/* ---------------------------------------------------------------- */
+function cellText(node, col) {
+  return formatCell(nodeCellValue(node, col), col)
+}
+
+function cellTitle(node, col) {
+  const text = cellText(node, col)
+  return text === '—' ? '' : text
+}
+
+function isNumericColumn(col) {
+  return (col?.kind || 'num') === 'num'
+}
+
+function isSelected(node) {
+  return props.selectedRowId !== null && props.selectedRowId !== undefined && node.id === props.selectedRowId
+}
+
+function rowClass(item) {
+  const depth = Math.min(item.depth, 4)
+  return [
+    `detail-row--depth-${depth}`,
+    {
+      'is-group': item.hasChildren,
+      'is-leaf': !item.hasChildren,
+      'is-selected': isSelected(item.node),
+    },
+  ]
+}
+
+function onRowClick(item, event) {
+  // Клик по кнопке-стрелке обрабатывается отдельно и не выбирает строку.
+  if (event?.target?.closest?.('.detail-row__toggle')) return
+  emit('select', item.node, item.path)
+}
+
+function onToggle(node, event) {
+  event.stopPropagation()
+  toggle(node)
+}
+
+/* Выбранная строка (в т.ч. по клику из плана) должна попасть в видимую область. */
+function cssEscape(value) {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value)
+  return String(value).replace(/["\\]/g, '\\$&')
+}
+
+watch(
+  () => props.selectedRowId,
+  async (rowId) => {
+    if (rowId === null || rowId === undefined || rowId === '') return
+    function findParents(nodes, parents = []) {
+      for (const node of nodes) {
+        if (node.id === rowId) return parents
+        const result = node.children?.length ? findParents(node.children, [...parents, node.id]) : null
+        if (result) return result
+      }
+      return null
+    }
+    const parents = findParents(props.rows)
+    if (parents) expanded.value = new Set([...expanded.value, ...parents])
+    await nextTick()
+    const element = scrollEl.value?.querySelector(`tr[data-row-id="${cssEscape(String(rowId))}"]`)
+    // center: выбранная строка не прячется под липкими шапкой/итогами таблицы
+    element?.scrollIntoView({ block: 'center' })
+  },
+)
+
+/* ---------------------------------------------------------------- */
+/* пустые состояния                                                  */
+/* ---------------------------------------------------------------- */
+const showEmpty = computed(() => !props.loading && !props.error && !visibleRows.value.length)
+const emptyTitle = computed(() => {
+  if (searching.value) return 'Ничего не найдено'
+  return props.emptyTitle
+})
+const emptyText = computed(() => {
+  if (searching.value) return `По запросу «${search.value.trim()}» строк нет. Измените запрос или сбросьте поиск.`
+  return props.emptyText
+})
+const emptyAction = computed(() => (searching.value ? 'Сбросить поиск' : ''))
+
+function onEmptyAction() {
+  if (searching.value) {
+    search.value = ''
+    return
+  }
+  emit('retry')
+}
+
+const colSpan = computed(() => (props.columns?.length || 0) + 1)
+
+defineExpose({ expandAll, collapseAll, resetSearch })
+

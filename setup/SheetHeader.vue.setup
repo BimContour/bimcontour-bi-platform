@@ -1,0 +1,64 @@
+
+/**
+ * Шапка детального листа отчёта: плашка-заголовок (как на «Общем»), тулбар с
+ * выбором моделей отчёта и полоса предупреждений/ошибок загрузки.
+ */
+import { computed } from 'vue'
+
+import { apiState } from '@/api/state'
+import { appState, selectedUnsyncedModels } from '@/stores/app'
+import { fmtCount, fmtInt, shortModelName } from '@/utils/format'
+import BuildingSlicer from '@/components/general/BuildingSlicer.vue'
+import Icon from '@/components/common/Icon.vue'
+import ModelPicker from '@/components/layout/ModelPicker.vue'
+
+const props = defineProps({
+  title: { type: String, default: '' },
+  subtitle: { type: String, default: '' },
+  /** Предупреждения страницы/плана (показываются жёлтой полосой под тулбаром). */
+  warnings: { type: Array, default: () => [] },
+  /** Активные наборы страницы: [{ setId, modelName, elements }] — для бейджа «N наборов · M эл.». */
+  activeSets: { type: Array, default: () => [] },
+  /** Доп. бейджи тулбара слева: [{ text, title?, tone? }]. */
+  badges: { type: Array, default: () => [] },
+  /** Корпуса для среза «Корпус» над таблицей (как на «Общем»). */
+  buildings: { type: Array, default: () => [] },
+  /** Текущий корпус среза ('' — «Все корпусы»). */
+  building: { type: String, default: '' },
+  /** Показывать ли чип «Все корпусы»; на «Помещениях» корпус всегда выбран планом. */
+  showAllBuildings: { type: Boolean, default: true },
+})
+
+const emit = defineEmits(['update:building'])
+
+const buildingOptions = computed(() =>
+  (Array.isArray(props.buildings) ? props.buildings : [])
+    .map((name) => String(name ?? '').trim())
+    .filter(Boolean),
+)
+
+function onBuildingSelect(value) {
+  emit('update:building', String(value ?? ''))
+}
+
+const unsyncedNames = computed(() =>
+  selectedUnsyncedModels().map((model) => shortModelName(model.modelName)),
+)
+const demo = computed(() => apiState.mode === 'mock')
+const warningList = computed(() =>
+  (Array.isArray(props.warnings) ? props.warnings : [])
+    .map((text) => String(text ?? '').trim())
+    .filter(Boolean),
+)
+const setsSummary = computed(() => {
+  const sets = Array.isArray(props.activeSets) ? props.activeSets : []
+  if (!sets.length) return ''
+  const elements = sets.reduce((acc, set) => acc + (Number(set.elements) || 0), 0)
+  return `${fmtCount(sets.length, 'набор', 'набора', 'наборов')} · ${fmtInt(elements)} эл.`
+})
+const setsTitle = computed(() =>
+  (props.activeSets || [])
+    .map((set) => `${set.modelName || set.modelId || 'набор'}${set.setId !== undefined ? ` (набор №${set.setId})` : ''}`)
+    .join(', '),
+)
+

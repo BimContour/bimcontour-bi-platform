@@ -1,0 +1,123 @@
+
+/**
+ * «Конструктор позиций отчёта».
+ *
+ * Позиция = лист матрицы отчёта. У каждой — условия отбора элементов по полям Tangl
+ * и формула количества (КЛ_Объем). Элемент попадает во все подошедшие позиции.
+ * Сохранение пересчитывает report_matches отчёта по снимку его наборов.
+ */
+import { computed, onActivated, onBeforeUnmount, onMounted, watch } from 'vue'
+
+import { apiState } from '@/api/state'
+import { appState, showToast } from '@/stores/app'
+import {
+  cancelChanges,
+  ensurePositionsLoaded,
+  positionsDerived,
+  positionsState,
+  reloadPositions,
+  resetPositionsFromSeed,
+  savePositions,
+} from '@/stores/positions'
+import { fmtDateTime, fmtInt } from '@/utils/format'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Icon from '@/components/common/Icon.vue'
+import SplitPane from '@/components/common/SplitPane.vue'
+import PositionList from '@/pages/positions/PositionList.vue'
+import PositionEditor from '@/pages/positions/PositionEditor.vue'
+import PositionsCatalog from '@/pages/positions/PositionsCatalog.vue'
+
+const dirtyCount = positionsDerived.dirtyCount
+const isDirty = positionsDerived.isDirty
+
+const demo = computed(() => apiState.mode === 'mock')
+const hasData = computed(() => positionsState.positions.length > 0)
+
+const updatedLabel = computed(() =>
+  positionsState.updatedAt ? `сохранено ${fmtDateTime(positionsState.updatedAt)}` : '',
+)
+
+/* ------------------------------------------------------------------ */
+/* действия                                                            */
+/* ------------------------------------------------------------------ */
+
+async function onSave() {
+  await savePositions()
+}
+
+function onCancel() {
+  if (!isDirty.value) return
+  cancelChanges()
+}
+
+async function onReset() {
+  const ok = window.confirm(
+    'Сбросить справочник позиций текущего отчёта из сида (server/seed/positions.seed.json и positions-tep.seed.json)?\n\n' +
+      'Все изменения условий и формул этого отчёта будут потеряны, совпадения пересчитаются. Действие нельзя отменить.',
+  )
+  if (!ok) return
+  await resetPositionsFromSeed()
+}
+
+/* ------------------------------------------------------------------ */
+/* несохранённые изменения                                             */
+/* ------------------------------------------------------------------ */
+
+function onBeforeUnload(event) {
+  if (!isDirty.value) return undefined
+  event.preventDefault()
+  event.returnValue = ''
+  return ''
+}
+
+function onKeydown(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
+  if (appState.page !== 'report' || appState.section !== 'positions') return
+  event.preventDefault()
+  if (isDirty.value) onSave()
+}
+
+/** Навигационный guard: не терять несохранённые позиции при уходе из раздела. */
+function beforeLeave(info) {
+  if (appState.page !== 'report' || appState.section !== 'positions') return true
+  if (info?.page === 'report' && String(info.reportId) === String(appState.reportId) && info.section === 'positions') {
+    return true
+  }
+  if (!isDirty.value) return true
+  const ok = window.confirm(
+    'В конструкторе позиций есть несохранённые изменения.\n\nУйти без сохранения?',
+  )
+  if (ok) cancelChanges({ silent: true })
+  return ok
+}
+
+watch(
+  () => (appState.reportSets || []).map((set) => set.set_id).join(','),
+  (next, previous) => {
+    if (!previous || next === previous) return
+    if (appState.section !== 'positions') return
+    if (isDirty.value) {
+      showToast('Снимок данных отчёта изменился. Сохраните или отмените правки, затем обновите позиции.', 'warn', 7000)
+      return
+    }
+    reloadPositions()
+  },
+)
+
+onMounted(async () => {
+  appState.beforeLeave = beforeLeave
+  window.addEventListener('beforeunload', onBeforeUnload)
+  window.addEventListener('keydown', onKeydown)
+  await ensurePositionsLoaded(appState.reportId)
+})
+
+onActivated(async () => {
+  await ensurePositionsLoaded(appState.reportId)
+})
+
+onBeforeUnmount(() => {
+  if (appState.beforeLeave === beforeLeave) appState.beforeLeave = null
+  window.removeEventListener('beforeunload', onBeforeUnload)
+  window.removeEventListener('keydown', onKeydown)
+})
+

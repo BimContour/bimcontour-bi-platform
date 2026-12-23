@@ -1,0 +1,392 @@
+
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+
+import { api } from '@/api'
+import {
+  appState,
+  createReport,
+  loadReportsList,
+  navigate,
+  showToast,
+} from '@/stores/app'
+import { fmtCount, fmtDateTime, fmtInt, fmtModelsCount } from '@/utils/format'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Icon from '@/components/common/Icon.vue'
+import ReportCreateDialog from '@/components/reports/ReportCreateDialog.vue'
+
+const dialogOpen = ref(false)
+const createError = ref('')
+
+const expandedReportId = ref(null)
+const versionsCache = reactive({})
+const versionsLoadingId = ref(null)
+const versionsError = ref('')
+const savingVersionId = ref(null)
+const restoringVersionId = ref(null)
+
+const reports = computed(() => appState.reports)
+const loading = computed(() => appState.reportsLoading)
+const error = computed(() => appState.reportsError)
+const creating = computed(() => appState.reportCreating)
+const defaultCopyId = computed(() => appState.reportId || reports.value[0]?.id || null)
+
+/* ---------------- фильтры по столбцам и сортировка реестра ---------------- */
+const filtersOpen = ref('')
+const filters = reactive({
+  name: '',
+  status: '',
+  type: '',
+  createdFrom: '',
+  createdTo: '',
+  updatedFrom: '',
+  updatedTo: '',
+  versionsFrom: '',
+  versionsTo: '',
+})
+const sortKey = ref('')
+const sortDir = ref('')
+
+const SORT_COLUMNS = {
+  name: { title: 'Имя', type: 'text', value: (report) => report.name || '' },
+  type: { title: 'Тип', type: 'text', value: (report) => report.typeLabel || report.type || '' },
+  created: { title: 'Создан', type: 'date', value: (report) => report.createdAt || '' },
+  updated: { title: 'Изменён', type: 'date', value: (report) => report.updatedAt || '' },
+  versions: { title: 'Версий', type: 'num', value: (report) => Number(report.versionsCount) || 0 },
+}
+const COLUMNS = Object.freeze(
+  Object.entries(SORT_COLUMNS).map(([key, meta]) => ({ key, title: meta.title })),
+)
+
+const STATUS_FILTERS = [
+  { value: '', label: 'Все статусы' },
+  { value: 'recalc', label: 'Требуется пересчёт' },
+  { value: 'newer', label: 'Есть новые версии' },
+  { value: 'ok', label: 'Актуальные' },
+]
+
+/** Типы, которые реально есть в реестре: фильтр не предлагает пустых вариантов. */
+const typeOptions = computed(() => {
+  const labels = new Map()
+  for (const report of reports.value) {
+    const value = String(report.type || '')
+    if (!value) continue
+    if (!labels.has(value)) labels.set(value, report.typeLabel || value)
+  }
+  return [...labels.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'ru'))
+})
+
+const nameQuery = computed(() => filters.name.trim().toLowerCase())
+const hasActiveFilters = computed(() => Boolean(
+  nameQuery.value
+  || filters.status
+  || filters.type
+  || filters.createdFrom
+  || filters.createdTo
+  || filters.updatedFrom
+  || filters.updatedTo
+  || filters.versionsFrom !== ''
+  || filters.versionsTo !== '',
+))
+const activeFilterCount = computed(
+  () => COLUMNS.reduce((sum, column) => sum + (hasColumnFilter(column.key) ? 1 : 0), 0),
+)
+
+/** Типы для выбора при создании: с сервера; фолбэк — типы из уже загруженного реестра. */
+const reportTypes = computed(() => (
+  Array.isArray(appState.reportTypes) && appState.reportTypes.length
+    ? appState.reportTypes
+    : typeOptions.value
+))
+
+function matchesStatus(report) {
+  if (filters.status === 'recalc') return Boolean(report.needsRecalc)
+  if (filters.status === 'newer') return Boolean(report.hasNewerVersions)
+  if (filters.status === 'ok') return !report.needsRecalc && !report.hasNewerVersions
+  return true
+}
+
+function inDateRange(value, from, to) {
+  const date = String(value || '').slice(0, 10)
+  if (!date) return false
+  if (from && date < from) return false
+  if (to && date > to) return false
+  return true
+}
+
+function inNumberRange(value, from, to) {
+  if (from === '' && to === '') return true
+  const number = Number(value) || 0
+  if (from !== '' && Number.isFinite(Number(from)) && number < Number(from)) return false
+  if (to !== '' && Number.isFinite(Number(to)) && number > Number(to)) return false
+  return true
+}
+
+/** Сколько условий задано в фильтре столбца (для подсветки воронки и подсказки). */
+function columnFilterCount(key) {
+  if (key === 'name') return (nameQuery.value ? 1 : 0) + (filters.status ? 1 : 0)
+  if (key === 'type') return filters.type ? 1 : 0
+  if (key === 'created') return (filters.createdFrom ? 1 : 0) + (filters.createdTo ? 1 : 0)
+  if (key === 'updated') return (filters.updatedFrom ? 1 : 0) + (filters.updatedTo ? 1 : 0)
+  if (key === 'versions') {
+    return (filters.versionsFrom !== '' ? 1 : 0) + (filters.versionsTo !== '' ? 1 : 0)
+  }
+  return 0
+}
+
+function hasColumnFilter(key) {
+  return columnFilterCount(key) > 0
+}
+
+function columnFilterTitle(key) {
+  const title = SORT_COLUMNS[key]?.title || ''
+  const count = columnFilterCount(key)
+  return count ? `Фильтр по «${title}»: активно ${count}` : `Фильтр по «${title}»`
+}
+
+function resetColumn(key) {
+  if (key === 'name') {
+    filters.name = ''
+    filters.status = ''
+  } else if (key === 'type') {
+    filters.type = ''
+  } else if (key === 'created') {
+    filters.createdFrom = ''
+    filters.createdTo = ''
+  } else if (key === 'updated') {
+    filters.updatedFrom = ''
+    filters.updatedTo = ''
+  } else if (key === 'versions') {
+    filters.versionsFrom = ''
+    filters.versionsTo = ''
+  }
+}
+
+function resetFilters() {
+  for (const column of COLUMNS) resetColumn(column.key)
+  filtersOpen.value = ''
+}
+
+function toggleFilter(key) {
+  filtersOpen.value = filtersOpen.value === key ? '' : key
+}
+
+function closeFilters() {
+  filtersOpen.value = ''
+}
+
+/** Закрыть поповер фильтра по клику вне него и по Escape. */
+function onDocumentClick(event) {
+  if (!filtersOpen.value) return
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest('.reports-filter') || target.closest('.reports-table__filter-btn')) return
+  filtersOpen.value = ''
+}
+
+function onKeydown(event) {
+  if (event.key === 'Escape') filtersOpen.value = ''
+}
+
+function compareReports(a, b) {
+  const meta = SORT_COLUMNS[sortKey.value]
+  if (!meta) return 0
+  const left = meta.value(a)
+  const right = meta.value(b)
+  if (meta.type === 'num') return (Number(left) - Number(right)) * (sortDir.value === 'desc' ? -1 : 1)
+  return String(left).localeCompare(String(right), 'ru') * (sortDir.value === 'desc' ? -1 : 1)
+}
+
+const filteredReports = computed(() => {
+  const query = nameQuery.value
+  const list = reports.value.filter((report) => {
+    if (query && !String(report.name || '').toLowerCase().includes(query)) return false
+    if (!matchesStatus(report)) return false
+    if (filters.type && String(report.type || '') !== filters.type) return false
+    if (
+      (filters.createdFrom || filters.createdTo)
+      && !inDateRange(report.createdAt, filters.createdFrom, filters.createdTo)
+    ) return false
+    if (
+      (filters.updatedFrom || filters.updatedTo)
+      && !inDateRange(report.updatedAt, filters.updatedFrom, filters.updatedTo)
+    ) return false
+    return inNumberRange(report.versionsCount, filters.versionsFrom, filters.versionsTo)
+  })
+  if (!sortKey.value || !SORT_COLUMNS[sortKey.value]) return list
+  return [...list].sort(compareReports)
+})
+
+/** Три состояния: по возрастанию → по убыванию → исходный порядок сервера. */
+function toggleSort(key) {
+  if (!SORT_COLUMNS[key]) return
+  if (sortKey.value !== key) {
+    sortKey.value = key
+    sortDir.value = 'asc'
+  } else if (sortDir.value === 'asc') {
+    sortDir.value = 'desc'
+  } else {
+    sortKey.value = ''
+    sortDir.value = ''
+  }
+}
+
+function sortIndicator(key) {
+  if (sortKey.value !== key) return '↕'
+  return sortDir.value === 'asc' ? '↑' : '↓'
+}
+
+function sortTitle(key) {
+  const meta = SORT_COLUMNS[key]
+  if (!meta) return ''
+  if (sortKey.value !== key) return `Сортировать по «${meta.title}» (по возрастанию)`
+  if (sortDir.value === 'asc') return `Сортировать по «${meta.title}» (по убыванию)`
+  return `Убрать сортировку по «${meta.title}»`
+}
+
+function ariaSort(key) {
+  if (sortKey.value !== key) return 'none'
+  return sortDir.value === 'asc' ? 'ascending' : 'descending'
+}
+
+function openReport(report) {
+  if (!report?.id) return
+  navigate(`/reports/${report.id}/general`)
+}
+
+function openCreateDialog() {
+  createError.value = ''
+  dialogOpen.value = true
+}
+
+function closeCreateDialog() {
+  if (creating.value) return
+  dialogOpen.value = false
+  createError.value = ''
+}
+
+async function onCreate({ name, type, copyFromId }) {
+  createError.value = ''
+  try {
+    const result = await createReport({ name, type, copyFromId })
+    dialogOpen.value = false
+    showToast(
+      copyFromId ? `Отчёт «${result.report.name}» создан как копия` : `Отчёт «${result.report.name}» создан`,
+      'success',
+    )
+    navigate(`/reports/${result.report.id}/general`)
+  } catch (err) {
+    createError.value = err.message || 'Не удалось создать отчёт'
+  }
+}
+
+function refreshList() {
+  /* Ручное обновление/повтор после ошибки — всегда свежий запрос, даже если
+     предыдущий список ещё в полёте (dedupe in-flight в loadReportsList). */
+  loadReportsList({ force: true })
+}
+
+function statusLabel(report) {
+  if (report.needsRecalc) return 'требуется пересчёт'
+  if (report.hasNewerVersions) return 'есть новые версии'
+  return ''
+}
+
+/* ---------------- версии отчёта (как версии моделей) ---------------- */
+
+function isVersionsOpen(report) {
+  return expandedReportId.value === report.id
+}
+
+function versionsOf(report) {
+  return versionsCache[report.id] || null
+}
+
+async function toggleVersions(report) {
+  if (isVersionsOpen(report)) {
+    expandedReportId.value = null
+    return
+  }
+  expandedReportId.value = report.id
+  if (versionsCache[report.id]) return
+  await loadVersions(report.id)
+}
+
+async function loadVersions(reportId) {
+  versionsLoadingId.value = reportId
+  versionsError.value = ''
+  try {
+    const result = await api.reportVersions(reportId)
+    versionsCache[reportId] = {
+      items: result.items || [],
+      total: result.total || 0,
+      currentVersionIndex: result.currentVersionIndex ?? null,
+    }
+  } catch (err) {
+    versionsError.value = err.message
+    versionsCache[reportId] = { items: [], total: 0, error: err.message }
+  } finally {
+    if (versionsLoadingId.value === reportId) versionsLoadingId.value = null
+  }
+}
+
+function retryVersions(report) {
+  delete versionsCache[report.id]
+  loadVersions(report.id)
+}
+
+async function saveVersion(report) {
+  if (savingVersionId.value) return
+  savingVersionId.value = report.id
+  try {
+    const result = await api.reportVersionCreate(report.id, null)
+    if (result.created) {
+      showToast(`Версия v${result.version.versionIndex} сохранена`, 'success')
+    } else {
+      showToast('Изменений с последней версии нет — новая версия не создана', 'info', 4000)
+    }
+    await loadVersions(report.id)
+    await loadReportsList({ force: true })
+  } catch (err) {
+    showToast(`Не удалось сохранить версию: ${err.message}`, 'error', 7000)
+  } finally {
+    savingVersionId.value = null
+  }
+}
+
+async function restoreVersion(report, version) {
+  if (!version?.versionIndex || restoringVersionId.value) return
+  const ok = window.confirm(
+    `Восстановить отчёт «${report.name}» из версии v${version.versionIndex} от ${fmtDateTime(version.createdAt)}?\n\n`
+      + 'Текущие настройки, листы, позиции и снимок моделей будут заменены, совпадения пересчитываются. '
+      + 'История версий сохранится: восстановление добавит новую версию сверху.',
+  )
+  if (!ok) return
+  restoringVersionId.value = version.versionIndex
+  try {
+    await api.reportVersionRestore(report.id, version.versionIndex)
+    showToast(`Отчёт восстановлен из версии v${version.versionIndex}`, 'success')
+    await loadVersions(report.id)
+    await loadReportsList({ force: true })
+    if (appState.reportId && String(appState.reportId) === String(report.id)) {
+      navigate(`/reports/${report.id}/general`)
+    }
+  } catch (err) {
+    showToast(`Не удалось восстановить версию: ${err.message}`, 'error', 7000)
+  } finally {
+    restoringVersionId.value = null
+  }
+}
+
+onMounted(() => {
+  loadReportsList()
+  document.addEventListener('click', onDocumentClick)
+  document.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocumentClick)
+  document.removeEventListener('keydown', onKeydown)
+})
+
