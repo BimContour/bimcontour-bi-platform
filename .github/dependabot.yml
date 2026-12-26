@@ -15,6 +15,9 @@ updates:
     directory: "/core/web"
     schedule:
       interval: "weekly"
+    # tangl-viewer 0.9.5 requires exactly three@0.182.0 as a peer dependency.
+    ignore:
+      - dependency-name: "three"
     groups:
       npm-web-minor-and-patch:
         patterns: ["*"]
