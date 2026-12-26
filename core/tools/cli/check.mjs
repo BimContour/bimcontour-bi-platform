@@ -23,8 +23,7 @@ const required = [
   'package.json', 'package-lock.json', 'web/package.json', 'web/package-lock.json',
   'server/src/index.mjs', 'server/seed/seed.meta.json', 'server/seed/positions.seed.json',
   'server/seed/positions-tep.seed.json', 'README.md', 'LICENSE',
-  'docs/ARCHITECTURE.md', 'docs/API.md', 'site/index.html',
-  '.github/workflows/ci.yml', '.github/workflows/pages.yml',
+  'docs/ARCHITECTURE.md', 'docs/API.md', '.github/workflows/ci.yml',
 ];
 for (const file of required) {
   const p = path.join(ROOT, file);

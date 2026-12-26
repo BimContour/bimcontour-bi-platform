@@ -15,7 +15,6 @@ browser. Client and server run on the same machine and BI sends no telemetry.
 | Demo fixtures | `server/seed/` | Synthetic report items, fields, and reference tables |
 | Web client | `web/` | Vue and Vite report catalog, item builder, matrix, and 3D viewer |
 | CLI | `tools/cli/` | Installation, server control, checks, synchronization, and token status |
-| Static site | `site/` | GitHub Pages project overview and quick start |
 | Tests | `tests/` | Node.js domain, API, and synthetic report scenarios |
 
 ### Related BimContour services
