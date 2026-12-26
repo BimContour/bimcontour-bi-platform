@@ -5,7 +5,7 @@ and **BimContour Storage** into SQLite, calculates quantities by report item, an
 matrix with two-way selection in a 3D viewer. BimContour Exporter sends Revit models to a local
 BimContour Storage service.
 
-[Project site](https://bimcontour.github.io/bimcontour-bi/) · [Architecture](docs/ARCHITECTURE.md) ·
+[Project overview](https://bimcontour.github.io/en/projects/bimcontour-bi/) · [Architecture](docs/ARCHITECTURE.md) ·
 [API](docs/API.md) · [Data and demo fixtures](docs/DATA.md) · [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md)
 
