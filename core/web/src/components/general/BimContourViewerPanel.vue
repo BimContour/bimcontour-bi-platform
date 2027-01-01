@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 
 import { api } from '@/api'
 import {
@@ -89,7 +89,12 @@ const emptyReason = computed(() => {
   }
 })
 
+let geometryRequest
+onBeforeUnmount(() => { loadSeq++; geometryRequest?.abort() })
 async function loadGeometry() {
+  geometryRequest?.abort()
+  const controller = geometryRequest = new AbortController()
+  geometryItems.value = []
   const seq = ++loadSeq
   const models = nativeModels.value.map((model) => ({ ...model }))
   if (!models.length) {
@@ -105,8 +110,16 @@ async function loadGeometry() {
   const collected = []
   let triangles = 0
   try {
+    const priority = new Set(selection.value.map(entry => entry.modelVersionId))
+    models.sort((a, b) => Number(priority.has(b.versionId)) - Number(priority.has(a.versionId)))
     for (const model of models) {
-      const items = await loadBimContourGeometry(model.versionId, model.setId)
+      const items = await loadBimContourGeometry(model.versionId, model.setId, {
+        signal: controller.signal, selection: selection.value,
+        onReset: () => { geometryItems.value = collected.slice() },
+        onChunk: chunk => {
+          if (seq === loadSeq) geometryItems.value = geometryItems.value.concat(chunk)
+        },
+      })
       if (seq !== loadSeq) return
       for (const item of items) {
         collected.push(item)
