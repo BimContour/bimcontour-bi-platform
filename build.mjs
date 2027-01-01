@@ -11,6 +11,11 @@ fs.cpSync('platform/core','generated',{recursive:true})
 fs.cpSync('adapter','generated',{recursive:true})
 fs.writeFileSync('generated/server/src/product.mjs','export const productSource='+JSON.stringify(profile.source))
 if(profile.source==='bimcontour'){
+ // BimContour pins the same renderer and transport as the standalone Viewer.
+ const viewer='viewer/src/core'
+ const target='generated/web/src/components/bimcontour-viewer/core'
+ if(!fs.existsSync(viewer)) throw Error('Run git submodule update --init for the viewer and platform')
+ fs.cpSync(viewer,target,{recursive:true})
  const file='generated/web/package.json'
  const pkg=JSON.parse(read(file))
  delete pkg.dependencies['tangl-viewer']

@@ -2,7 +2,6 @@ import { reactive } from 'vue'
 
 import { api } from '@/api'
 import { apiState } from '@/api/state'
-import { loadBimContourGeometry } from '@/components/bimcontour-viewer/core/load-geometry'
 import { loadTanglScene } from '@/components/tangl-viewer/load-scene'
 import { fmtInt } from '@/utils/format'
 import {
@@ -379,11 +378,7 @@ export async function refreshReportData() {
         const scene = await loadTanglScene([...setsByModel.values()].map(({ versionId }) => versionId))
         scene.destroy()
       }
-      if (mode === 'live' && source === 'bimcontour') {
-        for (const { versionId, setId } of setsByModel.values()) {
-          await loadBimContourGeometry(versionId, setId)
-        }
-      }
+      // Native geometry loads on demand when a viewer opens.
     }
 
     if (apiState.mode !== mode) throw new Error('Подключение к серверу изменилось. Повторите обновление.')

@@ -1341,6 +1341,25 @@ export async function registerRoutes(app) {
   // ---- viewer ------------------------------------------------------------
   // BimContour Viewer: геометрия из BimContour Storage (меши или габаритные боксы,
   // метры). BI проксирует её, чтобы фронтенд ходил только на свой :8790.
+  app.get('/api/viewer/bimcontour/geometry/v2/:part', async (req, reply) => {
+    const versionId = String(req.query?.versionId || '').trim();
+    const part = req.params.part;
+    if (!versionId || !/^(?:manifest|[0-9]{1,9})$/.test(part)) throw badRequest('bad_part', 'Invalid geometry request');
+    if (!bimcontour.geometryAsset) throw notFound('geometry_unavailable', 'Legacy viewer');
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    reply.raw.once('close', stop);
+    try {
+      const bytes = await bimcontour.geometryAsset(versionId, part, controller.signal);
+      return reply.type('application/gzip').send(bytes);
+    } catch (error) {
+      if (error.extra?.status === 404) throw notFound('geometry_unavailable', 'Legacy geometry');
+      throw new ApiError(503, 'bimcontour_unavailable', error.message);
+    } finally {
+      reply.raw.off('close', stop);
+    }
+  });
+
   app.get('/api/viewer/bimcontour/geometry', async (req) => {
     const versionId = String(req.query?.versionId || '').trim();
     if (!versionId) throw badRequest('bad_request', 'versionId обязателен');

@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
+import { loadBimContourGeometry } from '@/components/bimcontour-viewer/core/load-geometry'
 import { api } from '@/api'
 import { appState, navigate } from '@/stores/app'
 import { fmtDateTime, fmtInt } from '@/utils/format'
@@ -22,7 +23,7 @@ const versions = ref([])
 const versionId = ref('')
 const versionsLoading = ref(false)
 const versionsError = ref('')
-const geometryItems = ref([])
+const geometryItems = shallowRef([])
 const loadingGeometry = ref(false)
 const progressText = ref('')
 const geometryError = ref('')
@@ -47,11 +48,17 @@ const emptyText = computed(() => (
     : 'В версии есть геометрия, но API не вернул ни одного элемента. Нажмите «Повторить».'
 ))
 
+let geometryRequest, versionSeq = 0
+onBeforeUnmount(() => { versionSeq++; geometrySeq++; geometryRequest?.abort() })
 async function loadVersions() {
+  const requestId = ++versionSeq
+  geometrySeq++
+  geometryRequest?.abort()
   versionsLoading.value = true
   versionsError.value = ''
   try {
     const result = await api.modelVersions(routeModelId.value)
+    if (versionSeq !== requestId) return
     modelName.value = result.modelName || routeModelId.value
     versions.value = Array.isArray(result.items) ? result.items : []
     const requested = routeVersionId.value
@@ -63,16 +70,20 @@ async function loadVersions() {
       geometryItems.value = []
       return
     }
+    versionsLoading.value = false
     await loadGeometry()
   } catch (error) {
+    if (versionSeq !== requestId) return
     versionsError.value = error?.message || 'Не удалось загрузить модель'
     geometryItems.value = []
   } finally {
-    versionsLoading.value = false
+    if (versionSeq === requestId) versionsLoading.value = false
   }
 }
 
 async function loadGeometry() {
+  geometryRequest?.abort()
+  const controller = geometryRequest = new AbortController()
   const seq = ++geometrySeq
   selection.value = []
   geometryError.value = ''
@@ -83,25 +94,18 @@ async function loadGeometry() {
     return
   }
   loadingGeometry.value = true
-  const collected = []
-  let offset = 0
-  let total = null
-  let guard = 0
   try {
-    do {
-      const page = await api.bimcontourGeometry({ versionId: versionId.value, offset, limit: 5000 })
-      if (seq !== geometrySeq) return
-      const pageItems = Array.isArray(page?.items) ? page.items : []
-      total = Number(page?.total) || 0
-      progressText.value = `Загрузка геометрии: ${fmtInt(Math.min(offset + pageItems.length, total))} из ${fmtInt(total)}`
-      for (const item of pageItems) collected.push({ ...item, modelVersionId: versionId.value })
-      geometryItems.value = collected.slice()
-      offset += pageItems.length
-      guard += 1
-      if (!pageItems.length) break
-    } while (offset < total && guard < 1000)
-    if (seq !== geometrySeq) return
-    geometryItems.value = collected
+    const items = await loadBimContourGeometry(versionId.value, null, {
+      signal: controller.signal,
+      onReset: () => { geometryItems.value = [] },
+      onChunk: chunk => {
+        if (seq === geometrySeq) geometryItems.value = geometryItems.value.concat(chunk)
+      },
+      onProgress: ({ loaded, total }) => {
+        progressText.value = `Загрузка геометрии: ${fmtInt(loaded)} из ${fmtInt(total)}`
+      },
+    })
+    if (seq === geometrySeq) geometryItems.value = items
   } catch (error) {
     if (seq !== geometrySeq) return
     geometryError.value = error?.message || 'Не удалось загрузить геометрию модели'
